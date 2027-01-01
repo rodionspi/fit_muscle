@@ -123,7 +123,7 @@
 |:--|:--|
 | 🟦 **Grid** | Animated cards with the target muscle highlighted in red — hover for **View Details** |
 | 📋 **List** | A dense table: muscle group, primary function, key exercises, quick actions |
-| 🧊 **3D** | A `.glb` anatomical model rendered with **Three.js** — orbit, damping, soft shadows and a studio light rig |
+| 🧊 **3D** | A `.glb` anatomical model rendered with **Three.js** — hover a muscle to highlight it, click it for a summary and a link to its page |
 
 ### 🔎 Inside a muscle page
 
@@ -203,6 +203,7 @@ npm run dev
 | <samp>`npm run build`</samp> | Create an optimised production build |
 | <samp>`npm run start`</samp> | Serve the production build |
 | <samp>`npm run lint`</samp> | Run ESLint over the project |
+| <samp>`npm run segment:model`</samp> | Work out again which part of the 3D model is which muscle, needed after replacing `muscle_man.glb` |
 
 ---
 
@@ -214,7 +215,7 @@ fit_muscle/
 │   ├── images/
 │   │   ├── for_muscles_chart/     🖼️  12 anatomical muscle illustrations
 │   │   └── logos/                 🏷️  app & provider logos
-│   └── models/muscle_man.glb      🧊  the 3D anatomy model
+│   └── models/                    🧊  the 3D anatomy model + its muscle map
 ├── src/
 │   ├── app/                       🧭  Next.js App Router
 │   │   ├── page.tsx               →   muscle chart (grid · list · 3D)
@@ -313,7 +314,7 @@ The interface deliberately mixes three typefaces, all loaded via `next/font`:
 - [x] ⚡ 24-hour client-side caching layer
 - [ ] 🏋️ Standalone **Exercise Library** page (`/exercises` — work in progress)
 - [ ] 📈 Progress charts, personal records and volume tracking
-- [ ] 🎯 Click a muscle **directly on the 3D model** to open its page
+- [x] 🎯 Click a muscle **directly on the 3D model** to open its page
 - [ ] 📚 Beginner guide, training tips, injury prevention & FAQ pages
 - [ ] 🌍 Multi-language support
 

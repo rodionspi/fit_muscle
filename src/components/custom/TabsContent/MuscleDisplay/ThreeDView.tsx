@@ -6,12 +6,18 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { AlertTriangle, MousePointer2, Move3d } from "lucide-react";
 import { Spinner } from "@/components/custom/Feedback";
+import { useMuscles } from "@/contexts/MusclesContext";
+import { createMuscleRegions, loadMuscleRegions, MuscleRegions } from "@/lib/muscleRegions";
+import { cn } from "@/lib/utils";
+import MuscleInfoCard from "./MuscleInfoCard";
 
 const MODEL_URL = "/models/muscle_man.glb";
 // Matches --card in globals.css so the canvas blends into the page.
 const SCENE_BACKGROUND = 0x0f1117;
 const FLOOR_Y = -0.72;
 const MODEL_HEIGHT = 1.8;
+// Pixels the pointer may travel between press and release before it counts as turning the model
+const CLICK_TOLERANCE = 6;
 
 type LoadState = { status: "loading"; progress: number } | { status: "ready" } | { status: "error" };
 
@@ -27,7 +33,21 @@ const disposeMaterial = (material: THREE.Material | THREE.Material[]) => {
 
 const ThreeDView = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const labelRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<LoadState>({ status: "loading", progress: 0 });
+  // Muscle ids, 0 for none
+  const [hoveredId, setHoveredId] = useState(0);
+  const [selectedId, setSelectedId] = useState(0);
+  const selectedIdRef = useRef(0);
+  const { getById } = useMuscles();
+
+  const hoveredMuscle = getById(hoveredId);
+  const selectedMuscle = getById(selectedId);
+
+  // The render loop below is set up once, so it reads the selection from a ref
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -93,10 +113,18 @@ const ThreeDView = () => {
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const loader = new GLTFLoader();
-    loader.load(
-      MODEL_URL,
-      (gltf) => {
+    let disposed = false;
+    let regions: MuscleRegions | null = null;
+
+    const onProgress = (event: ProgressEvent) => {
+      if (!disposed && event.total > 0) {
+        setState({ status: "loading", progress: Math.round((event.loaded / event.total) * 100) });
+      }
+    };
+
+    Promise.all([new GLTFLoader().loadAsync(MODEL_URL, onProgress), loadMuscleRegions()])
+      .then(([gltf, muscleIds]) => {
+        if (disposed) return;
         const model = gltf.scene;
 
         // Normalise unknown model sizes: scale to MODEL_HEIGHT and stand it on the floor
@@ -112,30 +140,95 @@ const ThreeDView = () => {
           if (isMesh(child)) {
             child.castShadow = true;
             child.receiveShadow = true;
+            regions = createMuscleRegions(child, muscleIds, renderer, camera);
           }
         });
 
         scene.add(model);
         setState({ status: "ready" });
-      },
-      (event) => {
-        if (event.total > 0) {
-          setState({ status: "loading", progress: Math.round((event.loaded / event.total) * 100) });
-        }
-      },
-      (error) => {
+      })
+      .catch((error) => {
+        if (disposed) return;
         console.error("Failed to load the 3D model:", error);
         setState({ status: "error" });
+      });
+
+    const canvas = renderer.domElement;
+    let hovered = 0;
+    let pointer: { x: number; y: number } | null = null;
+    let pointerMoved = false;
+    let picking = false;
+    let pressedAt = { x: 0, y: 0 };
+    let dragged = false;
+
+    const hover = (id: number) => {
+      if (id === hovered) return;
+      hovered = id;
+      setHoveredId(id);
+    };
+
+    const stopHovering = () => {
+      pointer = null;
+      hover(0);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      pressedAt = { x: event.clientX, y: event.clientY };
+      dragged = false;
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.buttons > 0) {
+        dragged ||= Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > CLICK_TOLERANCE;
       }
-    );
+      // Fingers do not hover, and turning the model should not light up everything on the way
+      if (event.pointerType === "touch" || (event.buttons > 0 && dragged)) {
+        stopHovering();
+        return;
+      }
+
+      pointer = { x: event.offsetX, y: event.offsetY };
+      pointerMoved = true;
+      if (labelRef.current) {
+        const side = event.offsetX > canvas.clientWidth - 160 ? "calc(-100% - 14px)" : "14px";
+        labelRef.current.style.transform = `translate(${event.offsetX}px, ${event.offsetY}px) translate(${side}, 14px)`;
+      }
+    };
+
+    const onClick = async (event: MouseEvent) => {
+      if (dragged || !regions) return;
+      const id = await regions.pick(event.offsetX, event.offsetY);
+      if (!disposed) setSelectedId(id);
+    };
+
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerleave", stopHovering);
+    canvas.addEventListener("click", onClick);
+    // Zooming moves the model underneath a pointer that stands still
+    controls.addEventListener("change", () => {
+      pointerMoved = true;
+    });
 
     let frameId = 0;
-    const animate = () => {
+    let previousTime = performance.now();
+    const animate = (time: number) => {
       controls.update();
+      if (regions && pointer && pointerMoved && !picking) {
+        pointerMoved = false;
+        picking = true;
+        regions.pick(pointer.x, pointer.y).then((id) => {
+          picking = false;
+          // The pointer may have left the model by the time the answer is here
+          if (pointer && !disposed) hover(id);
+        });
+      }
+      regions?.highlight(hovered, selectedIdRef.current, time - previousTime);
+      previousTime = time;
       renderer.render(scene, camera);
       frameId = requestAnimationFrame(animate);
     };
-    animate();
+    frameId = requestAnimationFrame(animate);
 
     // The canvas sits in a tab, so its size changes without a window resize
     const resize = () => {
@@ -149,9 +242,11 @@ const ThreeDView = () => {
     observer.observe(container);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(frameId);
       observer.disconnect();
       controls.dispose();
+      regions?.dispose();
       floorGeometry.dispose();
       floorMaterial.dispose();
       scene.traverse((child) => {
@@ -171,17 +266,25 @@ const ThreeDView = () => {
     <div className="relative overflow-hidden rounded-2xl border border-border bg-[#0f1117] shadow-card">
       <div
         ref={containerRef}
-        className="h-[min(72vh,720px)] min-h-[420px] w-full cursor-grab active:cursor-grabbing"
-        aria-label="Interactive 3D muscle model"
+        className={cn(
+          "h-[min(72vh,720px)] min-h-[420px] w-full active:cursor-grabbing",
+          hoveredMuscle ? "cursor-pointer" : "cursor-grab"
+        )}
+        aria-label="Interactive 3D muscle model. The list view offers the same muscles as links."
         role="img"
       />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-3 p-4">
         <div className="glass rounded-xl border px-3.5 py-2.5">
           <p className="eyebrow">Anatomical model</p>
-          <p className="mt-1 text-sm font-medium">Rotate, zoom, inspect</p>
+          <p className="mt-1 text-sm font-medium">Select a muscle for details</p>
         </div>
-        <div className="glass hidden items-center gap-3 rounded-xl border px-3.5 py-2.5 text-xs text-muted-foreground sm:flex">
+        <div
+          className={cn(
+            "glass hidden items-center gap-3 rounded-xl border px-3.5 py-2.5 text-xs text-muted-foreground sm:flex",
+            selectedMuscle && "lg:hidden"
+          )}
+        >
           <span className="inline-flex items-center gap-1.5">
             <MousePointer2 className="h-3.5 w-3.5" />
             Drag to rotate
@@ -193,6 +296,23 @@ const ThreeDView = () => {
           </span>
         </div>
       </div>
+
+      <div
+        ref={labelRef}
+        hidden={!hoveredMuscle}
+        className="glass pointer-events-none absolute left-0 top-0 rounded-lg border px-2.5 py-1 text-sm font-medium"
+      >
+        {hoveredMuscle?.n}
+      </div>
+
+      {selectedMuscle && (
+        <MuscleInfoCard
+          key={selectedMuscle.id}
+          muscle={selectedMuscle}
+          onClose={() => setSelectedId(0)}
+          className="absolute inset-x-3 bottom-3 max-h-[calc(100%-1.5rem)] lg:inset-x-auto lg:bottom-auto lg:right-4 lg:top-4 lg:max-h-[calc(100%-2rem)] lg:w-80"
+        />
+      )}
 
       {state.status === "loading" && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[#0f1117]/85 backdrop-blur-sm">
