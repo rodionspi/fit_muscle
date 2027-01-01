@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "seed:muscles": "node scripts/seedMuscles.mjs"
+    "seed:muscles": "node scripts/seedMuscles.mjs",
+    "segment:model": "node scripts/segmentMuscleModel.mjs"
   },
   "type": "module",
   "dependencies": {
